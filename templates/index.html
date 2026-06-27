@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SignalGPT Web Forwarder</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>SignalGPT Web Forwarder</h1>
+      <p>No MT5. No trading. Only executable signal forwarding.</p>
+    </div>
+    <div class="status {{ 'on' if running else 'off' }}">{{ 'RUNNING' if running else 'STOPPED' }}</div>
+  </header>
+
+  <section class="grid two">
+    <div class="card">
+      <h2>1) Telegram Login</h2>
+      <form method="post" action="/send-code" class="form">
+        <label>API ID<input name="api_id" value="{{ settings.api_id }}" required></label>
+        <label>API Hash<input name="api_hash" value="{{ settings.api_hash }}" required></label>
+        <label>Phone<input name="phone" value="{{ settings.phone }}" placeholder="+971..." required></label>
+        <button>Send Telegram Code</button>
+      </form>
+      <form method="post" action="/verify-code" class="form inline">
+        <label>Code<input name="code" placeholder="12345"></label>
+        <label>2FA Password<input name="password" type="password" placeholder="only if enabled"></label>
+        <button>Verify & Login</button>
+      </form>
+      <p class="hint">Session saved locally in data/signalgpt_web.db.</p>
+    </div>
+
+    <div class="card">
+      <h2>2) Service Control</h2>
+      <div class="row">
+        <form method="post" action="/start"><button class="good">Start 24/7 Listener</button></form>
+        <form method="post" action="/stop"><button class="bad">Stop</button></form>
+        <form method="post" action="/refresh-dialogs"><button>Load Groups</button></form>
+      </div>
+      <p><b>Logged in:</b> {{ 'Yes' if logged_in else 'No' }}</p>
+    </div>
+  </section>
+
+  <section class="grid two">
+    <div class="card">
+      <h2>3) Forwarding Settings</h2>
+      <form method="post" action="/settings" class="form">
+        <label class="check"><input type="checkbox" name="forward_enabled" value="1" {{ 'checked' if settings.forward_enabled == '1' else '' }}> Enable forwarding</label>
+        <label>Target group / channel name or @username<input name="target_group" value="{{ settings.target_group }}"></label>
+        <label>Signal regex patterns, one per line<textarea name="signal_patterns" rows="5">{{ settings.signal_patterns | replace('[','') | replace(']','') | replace('"','') | replace(', ','\n') }}</textarea></label>
+        <label>Banned words, one per line<textarea name="banned_words" rows="3">{{ settings.banned_words | replace('[','') | replace(']','') | replace('"','') | replace(', ','\n') }}</textarea></label>
+        <label>Max BUY/SELL words<input name="max_signal_words" value="{{ settings.max_signal_words }}"></label>
+        <label class="check"><input type="checkbox" name="require_xau_or_gold" value="1" {{ 'checked' if settings.require_xau_or_gold == '1' else '' }}> Require XAU/GOLD word</label>
+        <label class="check"><input type="checkbox" name="log_all_messages" value="1" {{ 'checked' if settings.log_all_messages == '1' else '' }}> Log every Telegram message</label>
+        <button class="good">Save Settings</button>
+      </form>
+    </div>
+
+    <div class="card">
+      <h2>4) Source Group Selection</h2>
+      <form method="post" action="/save-groups">
+        <p class="hint">If none selected, app accepts signals from all groups. Recommended: select only trusted signal groups.</p>
+        <div class="groups">
+          {% for d in dialogs %}
+          <label><input type="checkbox" name="trusted_groups" value="{{ d.id }}" {{ 'checked' if d.id in trusted or d.title in trusted else '' }}> {{ d.title }} {% if d.username %}<span>@{{ d.username }}</span>{% endif %}</label>
+          {% else %}
+          <p>No groups loaded yet. Click “Load Groups”.</p>
+          {% endfor %}
+        </div>
+        <button>Save Source Groups</button>
+      </form>
+    </div>
+  </section>
+
+  <section class="grid two">
+    <div class="card">
+      <h2>Test Signal Filter</h2>
+      <form method="post" action="/test-signal" class="form">
+        <textarea name="text" rows="8" placeholder="XAUUSD BUY 3330 SL 3320 TP 3340"></textarea>
+        <button>Test</button>
+      </form>
+    </div>
+
+    <div class="card">
+      <h2>Forwarded Signals</h2>
+      <form method="post" action="/clear-forwarded"><button class="small bad">Clear Forwarded History</button></form>
+      <div class="logbox" id="forwardedBox">
+        {% for s in signals %}
+        <div class="sig"><b>{{ s.created_at }} | {{ s.source_group }} → {{ s.target_group }}</b><pre>{{ s.forwarded_text }}</pre></div>
+        {% else %}<p>No forwarded signals yet.</p>{% endfor %}
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Logs</h2>
+    <form method="post" action="/clear-logs"><button class="small bad">Clear Logs</button></form>
+    <div class="logbox" id="logsBox">
+      {% for log in logs %}
+      <div class="log {{ log.level|lower }}"><b>{{ log.created_at }} [{{ log.level }}]</b> {{ log.message }}</div>
+      {% else %}<p>No logs.</p>{% endfor %}
+    </div>
+  </section>
+</div>
+
+<script>
+async function refreshLogs(){
+  try {
+    const res = await fetch('/api/logs', {cache:'no-store'});
+    const logs = await res.json();
+    const box = document.getElementById('logsBox');
+    if (!box) return;
+    if (!logs.length) { box.innerHTML = '<p>No logs.</p>'; return; }
+    box.innerHTML = logs.map(l => `<div class="log ${(l.level||'').toLowerCase()}"><b>${l.created_at} [${l.level}]</b> ${escapeHtml(l.message)}</div>`).join('');
+  } catch(e) {}
+}
+async function refreshForwarded(){
+  try {
+    const res = await fetch('/api/forwarded', {cache:'no-store'});
+    const rows = await res.json();
+    const box = document.getElementById('forwardedBox');
+    if (!box) return;
+    if (!rows.length) { box.innerHTML = '<p>No forwarded signals yet.</p>'; return; }
+    box.innerHTML = rows.map(s => `<div class="sig"><b>${s.created_at} | ${escapeHtml(s.source_group)} → ${escapeHtml(s.target_group)}</b><pre>${escapeHtml(s.forwarded_text)}</pre></div>`).join('');
+  } catch(e) {}
+}
+function escapeHtml(text){
+  return String(text || '').replace(/[&<>'"]/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[ch]));
+}
+setInterval(refreshLogs, 2500);
+setInterval(refreshForwarded, 3500);
+</script>
+</body>
+</html>
